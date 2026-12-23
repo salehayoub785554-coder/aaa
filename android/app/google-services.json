@@ -1,0 +1,55 @@
+{
+  "project_info": {
+    "project_number": "797630762627",
+    "project_id": "el-d5la2",
+    "storage_bucket": "el-d5la2.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:797630762627:android:44647b4e76885e0c22d5b6",
+        "android_client_info": {
+          "package_name": "com.eld5la2.games"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "797630762627-0rj7kdn96nqglg1iob3rub53raikmlip.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.eld5la2.games",
+            "certificate_hash": "765ab4bc689e5930da4ee7400a4c16eed4042bd1"
+          }
+        },
+        {
+          "client_id": "797630762627-n1jhnmvftu0vbs8mgaurnjv1vk3ocauj.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.eld5la2.games",
+            "certificate_hash": "5e8f16062ea3cd2c4a0d547876baa6f38cabf625"
+          }
+        },
+        {
+          "client_id": "797630762627-o0fv9gljer14d6t5utc7hnvdbva2dhff.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB1Y3a2AwxBBcldE-Nk9CubRhMpApCWjuU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "797630762627-o0fv9gljer14d6t5utc7hnvdbva2dhff.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

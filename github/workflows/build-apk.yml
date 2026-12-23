@@ -1,0 +1,361 @@
+name: Build Android APK & Play Release
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Configure Google Auth & Android Platform
+        run: |
+          if [ -f "google-services.json" ]; then
+            cp google-services.json /tmp/google-services.json
+          elif [ -f "android/app/google-services.json" ]; then
+            cp android/app/google-services.json /tmp/google-services.json
+          fi
+
+          if [ -f "debug.keystore" ]; then
+            cp debug.keystore /tmp/debug.keystore
+          fi
+
+          if [ ! -f "android/gradlew" ]; then
+            rm -rf android
+            npx cap add android
+          fi
+
+          mkdir -p android/app/src/main/res
+
+          if [ -f "/tmp/google-services.json" ]; then
+            cp /tmp/google-services.json android/app/google-services.json
+          fi
+
+          if [ -d "android-icons" ]; then
+            rm -rf android/app/src/main/res/mipmap-anydpi-v26
+            cp -rf android-icons/* android/app/src/main/res/ || true
+          fi
+
+          rm -f android/app/debug.keystore
+          if [ -f "/tmp/debug.keystore" ]; then
+            cp /tmp/debug.keystore android/app/debug.keystore
+            echo "SUCCESS: Using committed debug.keystore from repo!"
+          else
+            keytool -genkey -v -keystore android/app/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=ELD5LA2,O=Android,C=EG"
+            echo "GENERATED NEW debug.keystore"
+          fi
+
+          node << 'EOF'
+          const fs = require('fs');
+
+          let webClientId = '797630762627-o0fv9gljer14d6t5utc7hnvdbva2dhff.apps.googleusercontent.com';
+          const gsPath = 'android/app/google-services.json';
+          if (fs.existsSync(gsPath)) {
+            const gs = JSON.parse(fs.readFileSync(gsPath, 'utf8'));
+            const clients = gs.client || [];
+            for (const c of clients) {
+              const webClient = (c.oauth_client || []).find(o => o.client_type === 3);
+              if (webClient && webClient.client_id) webClientId = webClient.client_id;
+            }
+          }
+
+          // 0. Use Google's Maven Central Mirror
+          ['android/build.gradle', 'android/settings.gradle'].forEach(gFile => {
+            if (fs.existsSync(gFile)) {
+              let content = fs.readFileSync(gFile, 'utf8');
+              if (!content.includes('maven-central.storage-download.googleapis.com')) {
+                content = content.replace(/mavenCentral\(\)/g, 'maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }\n        mavenCentral()');
+                fs.writeFileSync(gFile, content);
+              }
+            }
+          });
+
+          // 0.5 Force android/app/build.gradle to sign debug builds with android/app/debug.keystore
+          const appGradlePath = 'android/app/build.gradle';
+          if (fs.existsSync(appGradlePath)) {
+            let appGradle = fs.readFileSync(appGradlePath, 'utf8');
+            if (!appGradle.includes('storeFile file("debug.keystore")')) {
+              appGradle = appGradle.replace('buildTypes {',
+                'signingConfigs {\n        debug {\n            storeFile file("debug.keystore")\n            storePassword "android"\n            keyAlias "androiddebugkey"\n            keyPassword "android"\n        }\n    }\n    buildTypes {');
+              fs.writeFileSync(appGradlePath, appGradle);
+            }
+          }
+
+          // 1. Update capacitor.config.json
+          const capConfigPath = 'capacitor.config.json';
+          if (fs.existsSync(capConfigPath)) {
+            const capCfg = JSON.parse(fs.readFileSync(capConfigPath, 'utf8'));
+            capCfg.plugins = capCfg.plugins || {};
+            capCfg.plugins.GoogleAuth = {
+              scopes: ['profile', 'email'],
+              serverClientId: webClientId,
+              forceCodeForRefreshToken: true
+            };
+            fs.writeFileSync(capConfigPath, JSON.stringify(capCfg, null, 2));
+          }
+
+          // 2. Inject Native Google Sign-In
+          const htmlPath = 'www/index.html';
+          if (fs.existsSync(htmlPath)) {
+            let html = fs.readFileSync(htmlPath, 'utf8');
+            const bridgeScript = `
+            <script>
+            (function() {
+              const CLIENT_ID = '${webClientId}';
+              let gAuthInitialized = false;
+
+              function getGoogleAuthPlugin() {
+                if (!window.Capacitor) return null;
+                if (window.Capacitor.Plugins && window.Capacitor.Plugins.GoogleAuth) {
+                  return window.Capacitor.Plugins.GoogleAuth;
+                }
+                if (typeof window.Capacitor.registerPlugin === 'function') {
+                  try { return window.Capacitor.registerPlugin('GoogleAuth'); } catch (e) {}
+                }
+                return null;
+              }
+
+              function initGAuth() {
+                if (gAuthInitialized) return;
+                const plugin = getGoogleAuthPlugin();
+                if (plugin && typeof plugin.initialize === 'function') {
+                  try {
+                    plugin.initialize({ clientId: CLIENT_ID, scopes: ['profile', 'email'], grantOfflineAccess: true });
+                    gAuthInitialized = true;
+                  } catch (e) {}
+                }
+              }
+              document.addEventListener('deviceready', initGAuth);
+              window.addEventListener('DOMContentLoaded', initGAuth);
+              window.addEventListener('load', initGAuth);
+
+              window.nativeGoogleLogin = async function() {
+                try {
+                  const plugin = getGoogleAuthPlugin();
+                  if (!plugin) return;
+                  initGAuth();
+                  const googleUser = await plugin.signIn();
+                  const profile = {
+                    uid: googleUser.id || ('g_' + Date.now()),
+                    name: googleUser.name || googleUser.givenName || 'لاعب EL D5LA2',
+                    email: googleUser.email,
+                    photo: googleUser.imageUrl || ''
+                  };
+                  localStorage.setItem('eld5la2_user', JSON.stringify(profile));
+                  localStorage.setItem('el_d5la2_account_v1', JSON.stringify({ ...profile, isDemo: false }));
+                  localStorage.setItem('eld5la2_entered_v1', '1');
+                  localStorage.setItem('playerName', profile.name);
+                  if (typeof window.onGoogleAuthSuccess === 'function') {
+                    window.onGoogleAuthSuccess(profile);
+                  } else if (typeof goToHub === 'function') {
+                    goToHub();
+                  } else {
+                    location.reload();
+                  }
+                  return profile;
+                } catch (err) {
+                  const code = String((err && (err.code || err.status)) || '');
+                  const msg = String((err && err.message) || '');
+                  if (code === '12501' || /cancel/i.test(msg)) {
+                    if (typeof showToast === 'function') showToast('تم إلغاء تسجيل الدخول بـ Google');
+                  } else {
+                    if (typeof showToast === 'function') showToast('تعذر تسجيل الدخول بـ Google — تأكد من الإنترنت وجرب تاني');
+                  }
+                }
+              };
+
+              document.addEventListener('click', function(e) {
+                const btn = e.target.closest('button, [role="button"], a, div');
+                if (btn && btn.innerText && btn.innerText.length < 60 && /gmail|google|جوجل|جي ميل/i.test(btn.innerText)) {
+                  e.preventDefault();
+                  e.stopImmediatePropagation();
+                  window.nativeGoogleLogin();
+                }
+              }, true);
+
+              const origPrompt = window.prompt;
+              window.prompt = function(msg, def) {
+                if (msg && /gmail|google|بريدك/i.test(msg)) {
+                  window.nativeGoogleLogin();
+                  return null;
+                }
+                return origPrompt.apply(this, arguments);
+              };
+            })();
+            </script>
+            `;
+            if (!html.includes('nativeGoogleLogin')) {
+              if (/<head[^>]*>/i.test(html)) {
+                html = html.replace(/<head[^>]*>/i, match => match + '\n' + bridgeScript);
+              } else {
+                html = bridgeScript + '\n' + html;
+              }
+              fs.writeFileSync(htmlPath, html);
+            }
+          }
+
+          // 2.5 Inject AI Games Engine
+          if (fs.existsSync(htmlPath)) {
+            let html = fs.readFileSync(htmlPath, 'utf8');
+            if (!html.includes('ai-games-engine.js')) {
+              html = html.replace('</body>', '<script src="ai-games-engine.js"></script>\n</body>');
+              fs.writeFileSync(htmlPath, html);
+            }
+          }
+
+          // 3. Update AndroidManifest.xml
+          const manifestPath = 'android/app/src/main/AndroidManifest.xml';
+          if (fs.existsSync(manifestPath)) {
+            let manifest = fs.readFileSync(manifestPath, 'utf8');
+            ['android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS', 'android.permission.VIBRATE', 'android.permission.INTERNET'].forEach(perm => {
+              const tag = '<uses-permission android:name="' + perm + '" />';
+              if (!manifest.includes(perm)) manifest = manifest.replace('<application', '    ' + tag + '\n    <application');
+            });
+            fs.writeFileSync(manifestPath, manifest);
+          }
+
+
+          // 5. Configure Start.io Native Android SDK (App ID: 211828551)
+          if (fs.existsSync('android/app/build.gradle')) {
+            let ag = fs.readFileSync('android/app/build.gradle', 'utf8');
+            if (!ag.includes('com.startapp:inapp-sdk')) {
+              ag = ag.replace(/dependencies\s*\{/, "dependencies {\n    implementation 'com.startapp:inapp-sdk:5.1.0'");
+              fs.writeFileSync('android/app/build.gradle', ag);
+              console.log('Added Start.io SDK dependency to android/app/build.gradle');
+            }
+          }
+          if (fs.existsSync('android/app/src/main/AndroidManifest.xml')) {
+            let mf = fs.readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
+            if (!mf.includes('com.google.android.gms.permission.AD_ID')) {
+              mf = mf.replace('<application', '    <uses-permission android:name="com.google.android.gms.permission.AD_ID" />\n    <application');
+            }
+            if (!mf.includes('com.startapp.sdk.APPLICATION_ID')) {
+              mf = mf.replace('</application>', '    <meta-data android:name="com.startapp.sdk.APPLICATION_ID" android:value="211828551" />\n    <meta-data android:name="com.startapp.sdk.RETURN_ADS_ENABLED" android:value="false" />\n    </application>');
+            }
+            fs.writeFileSync('android/app/src/main/AndroidManifest.xml', mf);
+            console.log('Added Start.io meta-data (211828551) to AndroidManifest.xml');
+          }
+
+          // 4. Update strings.xml
+          const stringsPath = 'android/app/src/main/res/values/strings.xml';
+          if (fs.existsSync(stringsPath)) {
+            let strings = fs.readFileSync(stringsPath, 'utf8');
+            strings = strings.replace(/<string name="server_client_id">.*?<\/string>\n?/g, '');
+            strings = strings.replace(/<string name="default_web_client_id">.*?<\/string>\n?/g, '');
+            strings = strings.replace('</resources>',
+              '    <string name="server_client_id">' + webClientId + '</string>\n' +
+              '    <string name="default_web_client_id">' + webClientId + '</string>\n</resources>');
+            fs.writeFileSync(stringsPath, strings);
+          }
+
+          // 5. Register GoogleAuth + Audio + Start.io (211828551) + NATIVE Back Button in MainActivity.java
+          const mainActPath = 'android/app/src/main/java/com/eld5la2/games/MainActivity.java';
+          if (fs.existsSync(mainActPath)) {
+            const javaLines = [
+              'package com.eld5la2.games;',
+              '',
+              'import android.Manifest;',
+              'import android.content.pm.PackageManager;',
+              'import android.os.Bundle;',
+              'import android.webkit.JavascriptInterface;',
+              'import androidx.activity.OnBackPressedCallback;',
+              'import androidx.core.app.ActivityCompat;',
+              'import androidx.core.content.ContextCompat;',
+              'import com.codetrixstudio.capacitor.GoogleAuth.GoogleAuth;',
+              'import com.getcapacitor.BridgeActivity;',
+              'import com.startapp.sdk.adsbase.StartAppAd;',
+              'import com.startapp.sdk.adsbase.StartAppSDK;',
+              '',
+              'public class MainActivity extends BridgeActivity {',
+              '  @Override',
+              '  public void onCreate(Bundle savedInstanceState) {',
+              '    registerPlugin(GoogleAuth.class);',
+              '    super.onCreate(savedInstanceState);',
+              '    try {',
+              '      StartAppSDK.init(this, "211828551", false);',
+              '      StartAppSDK.setTestAdsEnabled(false);',
+              '    } catch (Exception ignored) {}',
+              '    try {',
+              '      if (getBridge() != null && getBridge().getWebView() != null) {',
+              '        getBridge().getWebView().addJavascriptInterface(new StartIoBridge(), "StartIoBridge");',
+              '      }',
+              '    } catch (Exception ignored) {}',
+              '    getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {',
+              '      @Override',
+              '      public void handleOnBackPressed() {',
+              '        try {',
+              '          if (getBridge() != null && getBridge().getWebView() != null) {',
+              '            getBridge().getWebView().evaluateJavascript("window.__handleNativeBack && window.__handleNativeBack()", null);',
+              '            return;',
+              '          }',
+              '        } catch (Exception ignored) {}',
+              '        finish();',
+              '      }',
+              '    });',
+              '  }',
+              '  @Override',
+              '  public void onStart() {',
+              '    super.onStart();',
+              '    if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {',
+              '      ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, 101);',
+              '    }',
+              '  }',
+              '  public class StartIoBridge {',
+              '    @JavascriptInterface',
+              '    public void showAd(final String reason) {',
+              '      runOnUiThread(() -> {',
+              '        try {',
+              '          StartAppAd.showAd(MainActivity.this);',
+              '        } catch (Exception ignored) {}',
+              '      });',
+              '    }',
+              '    @JavascriptInterface',
+              '    public void exitApp() {',
+              '      runOnUiThread(() -> finish());',
+              '    }',
+              '  }',
+              '}'
+            ];
+            fs.writeFileSync(mainActPath, javaLines.join('\n'));
+            console.log('Merged GoogleAuth + Audio + StartIoBridge + Native Back Button into MainActivity.java');
+          }
+          EOF
+          npx cap sync android
+
+      - name: Build Debug APK & Verify APK Signature SHA-1
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          echo "=== ACTUAL APK CERTIFICATE SHA-1 ==="
+          keytool -printcert -jarfile app/build/outputs/apk/debug/app-debug.apk | grep "SHA1:"
+
+      - name: Upload Debug APK & Keystore Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: el-d5la2-apk
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/debug.keystore

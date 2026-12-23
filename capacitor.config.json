@@ -1,0 +1,22 @@
+{
+  "appId": "com.eld5la2.games",
+  "appName": "EL D5LA2",
+  "webDir": "www",
+  "plugins": {
+    "GoogleAuth": {
+      "scopes": [
+        "profile",
+        "email"
+      ],
+      "serverClientId": "797630762627-o0fv9gljer14d6t5utc7hnvdbva2dhff.apps.googleusercontent.com",
+      "forceCodeForRefreshToken": true
+    },
+    "PushNotifications": {
+      "presentationOptions": [
+        "badge",
+        "sound",
+        "alert"
+      ]
+    }
+  }
+}
